@@ -42,15 +42,18 @@ add_library(lvlib STATIC
   src/lyrics/credits.cpp
   src/lyrics/parse_lrc.cpp
   src/lyrics/parse_ttml.cpp
-  src/style/preset.cpp)
+  src/style/preset.cpp
+  src/text/galley.cpp
+  src/ui/karaoke.cpp)
 target_include_directories(lvlib PUBLIC include)
 # Vendored single header (see third_party/README), so configure needs no clone.
 add_library(nlohmann_json INTERFACE)
 target_include_directories(nlohmann_json INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
-target_link_libraries(lvlib PUBLIC nlohmann_json pugixml)
+target_link_libraries(lvlib PUBLIC nlohmann_json pugixml imgui_lib)
 
 add_executable(lyrics-viewer src/app/main.cpp)
 target_link_libraries(lyrics-viewer PRIVATE lvlib imgui_lib)
+target_compile_definitions(lyrics-viewer PRIVATE LV_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
 enable_testing()
 add_subdirectory(tests)

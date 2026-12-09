@@ -1,0 +1,106 @@
+#pragma once
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <imgui.h>
+
+#include "lyrics/model.hpp"
+#include "style/preset.hpp"
+#include "text/galley.hpp"
+
+namespace lv {
+
+// imgui's ImRect lives in imgui_internal.h; this is the same box without the include.
+struct Rect {
+    ImVec2 Min{0, 0}, Max{0, 0};
+    [[nodiscard]] float GetWidth() const { return Max.x - Min.x; }
+    [[nodiscard]] float GetHeight() const { return Max.y - Min.y; }
+    [[nodiscard]] ImVec2 GetCenter() const { return ImVec2((Min.x + Max.x) * 0.5f, (Min.y + Max.y) * 0.5f); }
+};
+
+// One timed word, laid out (the analogue of karaoke.rs `Word`, :533-555).
+struct Word {
+    // Seconds, as the engine's clock counts them (the model keeps milliseconds).
+    double start = 0.0;
+    double dur = 0.0;
+    float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
+    std::string text;
+    bool line_synced = false;
+    bool bg = false;
+    Galley galley;
+};
+
+// A line (or an instrumental break), laid out (karaoke.rs `Block`, :584-603).
+struct Block {
+    double start = 0.0;
+    double dur = 0.0;
+    float top = 0.0f;
+    float height = 0.0f;
+    bool instrumental = false;
+    std::string text;
+    std::vector<Word> words;
+};
+
+// What the viewer is given each frame (karaoke.rs `Frame`, :1244-1270).
+struct Frame {
+    const Lyrics* lyrics = nullptr;
+    uint64_t key = 0;
+    double t = 0.0;
+    bool playing = false;
+    double now = 0.0;
+    ImVec2 size{0, 0};
+    const LyricStyle* style = nullptr;
+    Color32 accent = Color32{255, 48, 72, 255};
+    bool centered = false;
+    // Settings › Lyrics over the theme's own look (karaoke.rs `Own`, :1272-1294).
+    float scale = 1.0f;
+    std::optional<float> padding;
+    std::optional<float> anchor;
+    std::optional<float> size_px;
+    ImFont* font = nullptr;
+    ImFont* font_bg = nullptr;
+    // Sweep in letter-index space (the extension's "letter wave") instead of across the
+    // whole word. Off here: the viewer lights one word at a time.
+    bool letter_wave = false;
+};
+
+// What the viewer reports back (karaoke.rs `Out`, :1302-1312).
+struct Out {
+    std::optional<double> seek;
+    bool animating = false;
+    float active_h = 0.0f;
+};
+
+// The lyrics view's state between frames (karaoke.rs `View`, :1183-1221).
+class View {
+public:
+    void reset();
+    // Draws into `dl`, filling `rect`.
+    Out show(ImDrawList* dl, Rect rect, const Frame& f);
+    // The laid-out blocks, for parity dumps and tests.
+    [[nodiscard]] const std::vector<Block>& blocks() const { return blocks_; }
+    [[nodiscard]] float scroll_top() const { return scroll_top_; }
+    [[nodiscard]] int active_index() const { return active_; }
+
+private:
+    void relayout(const Frame& f, float width);
+    [[nodiscard]] float line_top(int i) const { return pad_top_ + blocks_[static_cast<size_t>(i)].top; }
+
+    std::vector<Block> blocks_;
+    uint64_t layout_key_ = 0;
+    float layout_width_ = 0.0f;
+    float content_h_ = 0.0f;
+    float pad_top_ = 0.0f;
+    float scroll_top_ = 0.0f;
+    bool scroll_set_ = false;
+    int active_ = -1;
+    int last_active_ = -1;
+    double last_t_ = 0.0;
+    double scroll_anim_from_ = 0.0;
+    double scroll_anim_at_ = 0.0;
+    float scroll_from_ = 0.0f;
+};
+
+} // namespace lv
