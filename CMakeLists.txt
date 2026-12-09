@@ -34,7 +34,10 @@ target_link_libraries(imgui_lib PUBLIC PkgConfig::SDL2 PkgConfig::GL)
 add_library(lvlib STATIC
   src/lyrics/derive_sync.cpp
   src/lyrics/instrumentals.cpp
-  src/lyrics/text_out.cpp)
+  src/lyrics/text_out.cpp
+  src/lyrics/lrc_syntax.cpp
+  src/lyrics/credits.cpp
+  src/lyrics/parse_lrc.cpp)
 target_include_directories(lvlib PUBLIC include)
 # Vendored single header (see third_party/README), so configure needs no clone.
 add_library(nlohmann_json INTERFACE)
