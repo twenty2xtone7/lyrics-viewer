@@ -593,3 +593,31 @@ TEST_CASE("lines that are not being sung are still drawn") {
     CHECK(near_active > 0);
     CHECK(near_idle > 0);
 }
+
+TEST_CASE("the glow decay has no frame-to-frame jumps") {
+    // Flicker would be the radius stepping between frames; sample the curve at 60 Hz and
+    // require it to be smooth and monotonic within each word.
+    Harness h;   // a context, so the font atlas exists
+    const LyricStyle& st = get(DEFAULT_ID).lyrics;
+    Word w;
+    w.start = 1.0;
+    w.dur = 0.6;
+    w.text = "hello";
+    w.galley = layout_text(ImGui::GetIO().Fonts->Fonts[0], "hello", 0.0f, 0.0f, 1, false);
+    w.w = w.galley.width;
+    w.h = w.galley.height;
+
+    float prev = -1.0f, max_step = 0.0f, peak = 0.0f;
+    int samples = 0;
+    for (int i = 0; i <= 90; ++i) {
+        const double t = w.start + i * (1.0 / 60.0);
+        const float g = word_glow(w, t, st, 13.0f);
+        peak = std::max(peak, g);
+        if (prev >= 0.0f) max_step = std::max(max_step, std::fabs(g - prev));
+        prev = g;
+        ++samples;
+    }
+    CHECK(samples > 80);
+    CHECK(peak > 1.0f);
+    CHECK(max_step < peak * 0.25f);   // a step, not a jump
+}

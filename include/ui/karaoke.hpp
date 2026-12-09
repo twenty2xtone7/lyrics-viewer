@@ -121,6 +121,8 @@ struct LineState {
 };
 
 // The lyrics view's state between frames (karaoke.rs `View`, :1183-1221).
+float word_glow(const Word& w, double t, const LyricStyle& s, float rem);
+
 class View {
 public:
     void reset();
