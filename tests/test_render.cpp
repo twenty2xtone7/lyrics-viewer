@@ -534,3 +534,39 @@ TEST_CASE("lit words get their glow halo") {
     // The halo reaches a few sigma left of the glyphs; without it nothing does.
     CHECK(with < without - 2.0f);
 }
+
+TEST_CASE("a word that has not been sung yet still shows its resting text") {
+    // The dim base is drawn whatever the lit layer does; skipping it hid whole words
+    // until their sweep began.
+    Harness h;
+    h.lyrics = Lyrics{};
+    Line l;
+    l.start = 0;
+    l.dur = 2000;
+    l.text = "aa bb";
+    l.parts = {Part{0, 1000, "aa", false}, Part{1000, 0, " ", false}, Part{1000, 1000, "bb", false}};
+    h.lyrics.lines.push_back(l);
+    h.lyrics.sync = Sync::Word;
+    h.step(0.10);
+
+    const Block& b = h.view.blocks()[0];
+    REQUIRE(b.words.size() == 2);
+    const float y = h.view.line_y(0);
+
+    ImGui::NewFrame();
+    Out o = h.view.show(ImGui::GetBackgroundDrawList(), h.rect, h.frame(0.10));
+    (void)o;
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    int in_second = 0, in_first = 0;
+    const float x0 = h.rect.Min.x + b.words[1].x, x1 = x0 + b.words[1].w;
+    const float f0 = h.rect.Min.x + b.words[0].x, f1 = f0 + b.words[0].w;
+    for (int i = 0; i < dl->VtxBuffer.Size; ++i) {
+        const ImDrawVert& v = dl->VtxBuffer[i];
+        if (v.pos.y < y - 6.0f || v.pos.y > y + 96.0f) continue;
+        if (v.pos.x >= x0 - 1 && v.pos.x <= x1 + 1) ++in_second;
+        if (v.pos.x >= f0 - 1 && v.pos.x <= f1 + 1) ++in_first;
+    }
+    ImGui::EndFrame();
+    CHECK(in_first > 0);
+    CHECK(in_second > 0);   // not yet sung, still visible
+}

@@ -699,20 +699,20 @@ Out View::show(ImDrawList* dl, Rect rect, const Frame& f) {
             } else {
                 continue;
             }
+            // The glow and the dim base are drawn whatever the lit layer is doing: a word
+            // not yet swept still has its resting text (only the lit copy waits).
+            if (word_lit > 0.001f && look_glow > 0.5f) {
+                paint_glow(dl, w.galley, at, paint(s.glow_color, accent).to_u32(), look_glow,
+                           glow_alpha_use * word_lit, line_scale, line_c);
+            }
+            {
+                const Color32 dim = with_alpha(paint(s.sung_color, accent), s.dim_alpha);
+                paint_galley_scaled(dl, w.galley, at, dim.to_u32(), line_scale, line_c);
+            }
             if (word_lit <= 0.001f) continue;
 
             const Color32 lit = with_alpha(paint(s.sung_color, accent), s.active_alpha * word_lit);
 
-            // The glow sits under the word, as the Rust paints the blurred line first.
-            if (look_glow > 0.5f) {
-                paint_glow(dl, w.galley, at, paint(s.glow_color, accent).to_u32(), look_glow,
-                           glow_alpha_use * word_lit, line_scale, line_c);
-            }
-
-            // Both layers go through the same line transform, so they never drift apart
-            // (karaoke.rs paints the dim and lit copies inside one `Xf`).
-            const Color32 dim = with_alpha(paint(s.sung_color, accent), s.dim_alpha);
-            paint_galley_scaled(dl, w.galley, at, dim.to_u32(), line_scale, line_c);
             const bool exiting = st.exit.has_value();
             const bool by_letter = f.letter_wave && s.letter_wave.on && !w.line_synced && !exiting;
             const size_t letters = w.galley.rows.empty() ? 1 : w.galley.rows[0].glyphs.size();
