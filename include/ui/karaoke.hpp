@@ -31,7 +31,8 @@ struct Word {
     bool line_synced = false;
     bool bg = false;
     Galley galley;
-    bool space_before = false;  // a whitespace run preceded this word
+    bool space_before = false;
+    bool long_word = false;   // dur > LONG_WORD: gets the long glow alpha  // a whitespace run preceded this word
 };
 
 // A line (or an instrumental break), laid out (karaoke.rs `Block`, :584-603).
@@ -149,6 +150,7 @@ private:
     float content_h_ = 0.0f;
     float pad_top_ = 0.0f;
     float scroll_top_ = 0.0f;
+    float rem_ = 0.0f;   // px per rem, as the layout computed it
     bool scroll_set_ = false;
     int active_ = -1;
     int last_active_ = -1;

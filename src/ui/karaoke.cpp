@@ -85,13 +85,29 @@ struct WordLook {
     float opacity = 0.0f;
     float start = SWIPE_START.first;
     float end = SWIPE_END.first;
+    // `drop-shadow` radius in px, and the alpha of this word's glow colour.
+    float glow = 0.0f;
+    float glow_alpha = 0.5f;
 };
 
+// `drop-shadow` radius: from -> 0 with `ease`, then gone (karaoke.rs:2513-2518).
+float glow_radius(double e, double dur, float from, const Bezier& ease) {
+    if (e < 0.0 || e >= dur) return 0.0f;
+    return from * (1.0f - ease.at(static_cast<float>(e / dur)));
+}
+
+// A glow colour this faint renders nothing and is skipped (karaoke.rs:268).
+constexpr float GLOW_INVISIBLE = 0.02f;
+
 WordLook word_look(const Word& w, double t, const LyricStyle& s, const std::pair<float, float>& sweep_end,
-                   double line_start, bool live) {
-    WordLook none{0.0f, SWIPE_START.first, SWIPE_END.first};
-    WordLook full{1.0f, SWIPE_START.second, SWIPE_END.second};
+                   double line_start, bool live, float rem) {
+    const float glow_alpha = w.long_word ? s.long_glow_alpha : s.glow_alpha;
+    WordLook none{0.0f, SWIPE_START.first, SWIPE_END.first, 0.0f, glow_alpha};
+    WordLook full{1.0f, SWIPE_START.second, SWIPE_END.second, 0.0f, glow_alpha};
     if (!live) return none;
+    const Bezier glow_ease = s.glow_ease ? Bezier{(*s.glow_ease)[0], (*s.glow_ease)[1], (*s.glow_ease)[2], (*s.glow_ease)[3]}
+                                        : EASE;
+    const float glow_rem = glow_alpha < GLOW_INVISIBLE ? 0.0f : s.glow_rem * rem;
 
     // The whole line lights at once, whatever its words' timing.
     const double e = t - (s.fill == Fill::Line ? line_start : w.start);
@@ -102,7 +118,8 @@ WordLook word_look(const Word& w, double t, const LyricStyle& s, const std::pair
         case Fill::Word: {
             const double d = (s.fill == Fill::Word) ? 0.18 : static_cast<double>(std::max(0.01f, s.line_fade_secs));
             const float p = EASE.at(static_cast<float>(e / d));
-            return WordLook{p, SWIPE_START.second, SWIPE_END.second};
+            return WordLook{p, SWIPE_START.second, SWIPE_END.second,
+                            glow_radius(e, s.glow_min_secs, glow_rem, glow_ease), glow_alpha};
         }
         case Fill::Sweep:
         default:
@@ -110,7 +127,8 @@ WordLook word_look(const Word& w, double t, const LyricStyle& s, const std::pair
     }
     if (w.line_synced) {
         const float p = EASE.at(static_cast<float>(e / std::max(0.01f, s.line_fade_secs)));
-        return WordLook{p, SWIPE_START.second, SWIPE_END.second};
+        return WordLook{p, SWIPE_START.second, SWIPE_END.second,
+                        glow_radius(e, s.glow_min_secs, glow_rem, glow_ease), glow_alpha};
     }
     const double d = std::max(0.0, w.dur);
     const double sd = d * std::max(0.01f, s.sweep_ratio);
@@ -121,10 +139,61 @@ WordLook word_look(const Word& w, double t, const LyricStyle& s, const std::pair
     look.end = (s.sweep_soft && *s.sweep_soft > 0.0f)
                    ? look.start + *s.sweep_soft
                    : lerp(SWIPE_END.first, sweep_end.second, p);
+    look.glow = glow_radius(e, std::max(d * s.glow_ratio, static_cast<double>(s.glow_min_secs)), glow_rem, glow_ease);
+    look.glow_alpha = glow_alpha;
     return look;
 }
 
 // A glyph quad with the lit gradient: 1 left of `xs`, 0 right of `xe` (karaoke.rs `push_quad`, :2687).
+
+// The lit copy's `drop-shadow`: the Rust blurs the line's glyph mask into a texture with
+// sigma = radius / 2 and tints it (`Glow::blurred_line`, karaoke.rs:1361-1370, :1930).
+// Here the same Gaussian is applied in the draw list: each glyph quad is stamped on rings
+// of sigma-spaced offsets with normal weights, which is the same convolution sampled.
+void paint_glow(ImDrawList* dl, const Galley& g, ImVec2 at, ImU32 color, float radius, float alpha,
+                float line_scale, ImVec2 line_c) {
+    if (radius <= 0.5f || alpha <= 0.002f) return;
+    const float sigma = radius * 0.5f;
+    struct Tap { float dx, dy, w; };
+    static const std::vector<Tap> taps = [] {
+        std::vector<Tap> t{{0.0f, 0.0f, 0.159f}};
+        const int rings[] = {6, 10, 14};
+        const float z[] = {0.8f, 1.6f, 2.4f};
+        const float rw[] = {0.30f, 0.12f, 0.028f};
+        for (int r = 0; r < 3; ++r) {
+            for (int k = 0; k < rings[r]; ++k) {
+                const float a = 6.2831853f * static_cast<float>(k) / static_cast<float>(rings[r]) + 0.4f * static_cast<float>(r);
+                t.push_back({std::cos(a) * z[r], std::sin(a) * z[r], rw[r] / static_cast<float>(rings[r])});
+            }
+        }
+        return t;
+    }();
+
+    dl->PushTextureID(ImGui::GetIO().Fonts->TexID);
+    for (const Row& row : g.rows) {
+        for (const Glyph& gl : row.glyphs) {
+            ImVec2 a(at.x + gl.pos.x, at.y + gl.pos.y);
+            ImVec2 b(a.x + gl.size.x, a.y + gl.size.y);
+            if (line_scale != 1.0f) {
+                a = ImVec2(line_c.x + (a.x - line_c.x) * line_scale, line_c.y + (a.y - line_c.y) * line_scale);
+                b = ImVec2(line_c.x + (b.x - line_c.x) * line_scale, line_c.y + (b.y - line_c.y) * line_scale);
+            }
+            const ImU32 base = (color & 0x00FFFFFFu);
+            for (const Tap& tp : taps) {
+                const float al = alpha * tp.w;
+                const int ia = static_cast<int>(std::lround(std::min(1.0f, al) * 255.0f));
+                if (ia <= 0) continue;
+                const ImU32 col = base | (static_cast<ImU32>(ia) << 24);
+                const ImVec2 o(tp.dx * sigma, tp.dy * sigma);
+                dl->AddImage(ImGui::GetIO().Fonts->TexID, ImVec2(a.x + o.x, a.y + o.y), ImVec2(b.x + o.x, b.y + o.y),
+                             gl.uv0, gl.uv1, col);
+            }
+        }
+    }
+    dl->PopTextureID();
+}
+
+// A glyph quad with the lit gradient.
 void push_gradient_quad(ImDrawList* dl, ImVec2 a, ImVec2 b, ImVec2 uv0, ImVec2 uv1, ImU32 col, float xs, float xe) {
     const float cuts[2] = {xs, xe};
     float x[4];
@@ -229,6 +298,7 @@ void View::relayout(const Frame& f, float width) {
     const float padding = f.padding.value_or(rem * s.line_padding_rem);
     const float spacing = s.letter_spacing_em * size;
     const float line_h = size * s.line_height;
+    rem_ = rem;
 
     float content_w = std::max(40.0f, width - (s.padding_inline[0] + s.padding_inline[1]) * (rem / 10.0f));
 
@@ -290,6 +360,7 @@ void View::relayout(const Frame& f, float width) {
                         w.text = run;
                         w.bg = p.bg;
                         w.line_synced = p.dur == 0;
+                        w.long_word = w.dur > LONG_WORD;
                         w.space_before = pending_space;
                         pending_space = false;
                         w.galley = layout_text(f.font, w.text, spacing, 0.0f, 1, false);
@@ -586,30 +657,40 @@ Out View::show(ImDrawList* dl, Rect rect, const Frame& f) {
 
         for (const Word& w : b.words) {
             const ImVec2 at(rect.Min.x + w.x, y + w.y);
-            // Both layers go through the same line transform, so they never drift apart
-            // (karaoke.rs paints the dim and lit copies inside one `Xf`).
-            const Color32 dim = with_alpha(paint(s.sung_color, accent), s.dim_alpha);
-            paint_galley_scaled(dl, w.galley, at, dim.to_u32(), line_scale, line_c);
 
             // What the lit copy shows this frame.
             float word_lit = 0.0f;
             float look_start = SWIPE_START.second;
             float look_end = SWIPE_END.second;
+            float look_glow = 0.0f;
+            float glow_alpha_use = w.long_word ? s.long_glow_alpha : s.glow_alpha;
             const double e = t - w.start;
             if (st.exit) {
                 // Words that had started when the line left keep their light, fading.
                 if (st.exit_t < w.start) continue;
                 word_lit = lit_line;
+                // The glow runs out over its own tail instead of stopping with the line
+                // (karaoke.rs:2438-2442).
+                if (s.glow_fade_secs > 0.0f && glow_alpha_use >= GLOW_INVISIBLE) {
+                    const double since = f.now - *st.exit;
+                    const double gone = (st.exit_t - w.start) + since;
+                    const double dur = std::min(std::max(w.dur * s.glow_ratio, static_cast<double>(s.glow_min_secs)),
+                                                static_cast<double>(s.glow_fade_secs) + (st.exit_t - w.start));
+                    const Bezier ge = s.glow_ease ? Bezier{(*s.glow_ease)[0], (*s.glow_ease)[1], (*s.glow_ease)[2], (*s.glow_ease)[3]} : EASE;
+                    look_glow = glow_radius(gone, dur, s.glow_rem * rem_, ge);
+                }
             } else if (is_active) {
                 // The theme's sweep_end, else (SWIPE_START.1, SWIPE_END.1) = (1.4, 1.5):
                 // the 0.1-word soft edge travels the whole word (karaoke.rs:456).
                 const std::pair<float, float> sweep_end =
                     s.sweep_end ? std::pair<float, float>{(*s.sweep_end)[0], (*s.sweep_end)[1]}
                                 : std::pair<float, float>{SWIPE_START.second, SWIPE_END.second};
-                const WordLook look = word_look(w, t, s, sweep_end, b.start, true);
+                const WordLook look = word_look(w, t, s, sweep_end, b.start, true, rem_);
                 word_lit = look.opacity;
                 look_start = look.start;
                 look_end = look.end;
+                look_glow = look.glow;
+                glow_alpha_use = look.glow_alpha;
                 // Sung words settling to their resting alpha (karaoke.rs `word_look`'s `rest`).
                 if (s.sung_fade && e > w.dur) {
                     const float p = static_cast<float>(std::clamp((e - w.dur) / std::max(0.01f, (*s.sung_fade)[1]), 0.0, 1.0));
@@ -621,6 +702,17 @@ Out View::show(ImDrawList* dl, Rect rect, const Frame& f) {
             if (word_lit <= 0.001f) continue;
 
             const Color32 lit = with_alpha(paint(s.sung_color, accent), s.active_alpha * word_lit);
+
+            // The glow sits under the word, as the Rust paints the blurred line first.
+            if (look_glow > 0.5f) {
+                paint_glow(dl, w.galley, at, paint(s.glow_color, accent).to_u32(), look_glow,
+                           glow_alpha_use * word_lit, line_scale, line_c);
+            }
+
+            // Both layers go through the same line transform, so they never drift apart
+            // (karaoke.rs paints the dim and lit copies inside one `Xf`).
+            const Color32 dim = with_alpha(paint(s.sung_color, accent), s.dim_alpha);
+            paint_galley_scaled(dl, w.galley, at, dim.to_u32(), line_scale, line_c);
             const bool exiting = st.exit.has_value();
             const bool by_letter = f.letter_wave && s.letter_wave.on && !w.line_synced && !exiting;
             const size_t letters = w.galley.rows.empty() ? 1 : w.galley.rows[0].glyphs.size();

@@ -200,7 +200,8 @@ struct Harness {
     View view;
     Rect rect{ImVec2(0, 0), ImVec2(600, 300)};
     double now = 0.0;
-    int key = 3;   // the layout cache key: a different song needs a different one
+    int key = 3;
+    const LyricStyle* style = nullptr;   // overrides the default theme   // the layout cache key: a different song needs a different one
 
     Frame frame(double t) {
         Frame f;
@@ -210,7 +211,7 @@ struct Harness {
         f.playing = true;
         f.now = now;
         f.size = ImVec2(600, 300);
-        f.style = &get(DEFAULT_ID).lyrics;
+        f.style = style ? style : &get(DEFAULT_ID).lyrics;
         f.font = ImGui::GetIO().Fonts->Fonts[0];
         f.size_px = 40.0f;
         return f;
@@ -501,4 +502,35 @@ TEST_CASE("fixture words, as the view lays them out") {
         ++gaps_checked;
     }
     CHECK(gaps_checked >= 3);
+}
+
+TEST_CASE("lit words get their glow halo") {
+    Harness h;
+    h.lyrics = ladder();
+    for (int i = 0; i < 30; ++i) h.step(0.35);
+
+    // Left edge of everything drawn on the active line, with and without the glow.
+    auto left_edge = [&](float glow_rem) {
+        LyricStyle st = get(DEFAULT_ID).lyrics;
+        st.glow_rem = glow_rem;
+        h.style = &st;
+        ImGui::NewFrame();
+        Out o = h.view.show(ImGui::GetBackgroundDrawList(), h.rect, h.frame(0.35));
+        (void)o;
+        ImDrawList* dl = ImGui::GetBackgroundDrawList();
+        const float y = h.view.line_y(static_cast<size_t>(h.view.active_index()));
+        float lo = 1e9f;
+        for (int i = 0; i < dl->VtxBuffer.Size; ++i) {
+            const ImDrawVert& v = dl->VtxBuffer[i];
+            if (v.pos.y >= y - 10.0f && v.pos.y <= y + 90.0f) lo = std::min(lo, v.pos.x);
+        }
+        ImGui::EndFrame();
+        h.style = nullptr;
+        return lo;
+    };
+
+    const float with = left_edge(0.8f);
+    const float without = left_edge(0.0f);
+    // The halo reaches a few sigma left of the glyphs; without it nothing does.
+    CHECK(with < without - 2.0f);
 }
