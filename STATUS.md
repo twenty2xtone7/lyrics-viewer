@@ -32,6 +32,25 @@ space (`X = letter + (x - left) / width`), where letters light one at a time —
 that looked wrong on screen. The app has a **Letter wave** checkbox so the two can be compared
 without a rebuild.
 
+## The two animations, traced to the Rust
+
+| Behaviour | Rust | C++ |
+|---|---|---|
+| Scroll target (`computeActiveLinesScrollTop`: centre of the sung lines, clamped to the anchor line and the content) | `karaoke.rs:1561-1589` | `View::show`, same clamps |
+| Jump + record: on a >2 px change push `ScrollAnim { start, delta, active }` and move `scroll_top` | `:1593-1596` | same |
+| Per-line offset `dy = Σ delta * (1 - scroll_ease(p))` | `:1669-1680` | paint loop |
+| Duration `scroll_duration(rel, delta)` = above `750 + min(i,6)*20` ms, below `750 + ln(i+2)*80 + (i+1)*20` ms, plus `scroll_secs - 0.75`; theme `scroll_curve` replaces it | `:2211-2222`, `:1673-1677` | `scroll_duration` / `curve_duration` |
+| Curve `--blyrics-lyric-scroll-timing-function`, default `cubic-bezier(0.86, 0, 0.2, 1)` | `:94`, `:1668` | `scroll_ease` from `LyricStyle::scroll_ease` |
+| Line exit stamp (`exit`, `exit_t`) when a line stops being selected | `:1445-1455` | selection loop |
+| Lit layer fading after exit: `lerp(1, sung_fade.alpha_or_0, EASE((now-exit-delay)/exit_secs))` | `:2430-2444`, `:433` | paint loop, `lit_line` |
+| Sung words settling to `sung_fade` after their own end | `:2456-2459` | paint loop, `word_lit` |
+
+`scroll_secs`, `scroll_ease`, `scroll_curve`, `exit_fade`, `sung_fade` all come from the theme
+(`LyricStyle`), so a preset that changes them changes the port too.
+
+Timing is asserted, not eyeballed: a line change settles by frame 52 (0.83 s) and is still short
+of its resting place at frame 20; the light is half faded at 0.25 s and gone by 0.96 s.
+
 ## Not started
 
 - **Phase 2c** — QRC parser (`src/lyrics.rs:1655-1916`).

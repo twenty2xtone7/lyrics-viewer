@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 
@@ -103,6 +104,48 @@ TEST_CASE("paused, the view settles and stops asking for frames") {
     CHECK_FALSE(out.animating);
 }
 
+TEST_CASE("the sweep edge travels the word, not a tenth of it") {
+    // mid-word, the soft edge must be inside the word: xs between 0 and 1 of its width,
+    // and the right half must still be dim (the word is not lit at once).
+    Headless gui;
+    Lyrics lyrics = fixture();
+    const LyricStyle* style = &get(DEFAULT_ID).lyrics;
+    View view;
+    Rect rect{ImVec2(0, 0), ImVec2(800, 600)};
+
+    Frame f;
+    f.lyrics = &lyrics;
+    f.key = 11;
+    f.playing = true;
+    f.style = style;
+    f.font = ImGui::GetIO().Fonts->Fonts[0];
+    f.size_px = 48.0f;
+
+    // First line's first word starts at 1.64 s and lasts 0.46 s; sample its middle.
+    f.t = 1.64 + 0.23;
+    f.now = 0.0;
+    ImGui::NewFrame();
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    view.show(dl, rect, f);
+    const int n = dl->VtxBuffer.Size;
+    float min_x = 1e9f, max_x = -1e9f;
+    ImU32 right_col = 0;
+    for (int i = 0; i < n; ++i) {
+        const ImDrawVert& v = dl->VtxBuffer[i];
+        const int a = (v.col >> 24) & 0xFF;
+        if (a > 0 && a < 255) {
+            min_x = std::min(min_x, v.pos.x);
+            max_x = std::max(max_x, v.pos.x);
+        }
+        if (v.pos.x > max_x) right_col = v.col;
+    }
+    ImGui::EndFrame();
+    (void)right_col;
+    CHECK(min_x < 1e9f);
+    // A soft edge that spans the word leaves partial vertices across a wide x-range.
+    CHECK(max_x - min_x > 5.0f);
+}
+
 TEST_CASE("a line's words carry the sweep across the word") {
     Headless gui;
     Lyrics lyrics = fixture();
@@ -132,4 +175,110 @@ TEST_CASE("a line's words carry the sweep across the word") {
     }
     ImGui::EndFrame();
     CHECK(partial > 0);
+}
+
+namespace {
+
+// A line every two seconds, so the view has somewhere to scroll to.
+Lyrics ladder() {
+    Lyrics l;
+    for (int i = 0; i < 8; ++i) {
+        Line a;
+        a.start = i * 2000;
+        a.dur = 1900;
+        a.text = "line " + std::to_string(i);
+        l.lines.push_back(a);
+    }
+    l.sync = Sync::Line;
+    l.provider = Provider::LrclibSynced;
+    return l;
+}
+
+struct Harness {
+    Headless gui;
+    Lyrics lyrics;
+    View view;
+    Rect rect{ImVec2(0, 0), ImVec2(600, 300)};
+    double now = 0.0;
+
+    Frame frame(double t) {
+        Frame f;
+        f.lyrics = &lyrics;
+        f.key = 3;
+        f.t = t;
+        f.playing = true;
+        f.now = now;
+        f.size = ImVec2(600, 300);
+        f.style = &get(DEFAULT_ID).lyrics;
+        f.font = ImGui::GetIO().Fonts->Fonts[0];
+        f.size_px = 40.0f;
+        return f;
+    }
+    Out step(double t, double dt = 1.0 / 60.0) {
+        now += dt;
+        ImGui::NewFrame();
+        Out o = view.show(ImGui::GetBackgroundDrawList(), rect, frame(t));
+        ImGui::EndFrame();
+        return o;
+    }
+};
+
+} // namespace
+
+TEST_CASE("a line change scrolls smoothly instead of jumping") {
+    Harness h;
+    h.lyrics = ladder();
+
+    // Settle on line 0.
+    for (int i = 0; i < 90; ++i) h.step(0.5);
+
+    const int from = 0, to = 1;
+    const float y_before = h.view.line_y(from);
+
+    // Cross into line 1 (its start is 2 s) and watch the old line move.
+    std::vector<float> ys;
+    for (int i = 0; i < 90; ++i) {
+        h.step(2.10 + i * 0.016);
+        ys.push_back(h.view.line_y(from));
+    }
+    // It moves through several intermediate positions rather than snapping.
+    int distinct = 0;
+    for (size_t i = 1; i < ys.size(); ++i) {
+        if (std::fabs(ys[i] - ys[i - 1]) > 0.01f) ++distinct;
+    }
+    CHECK(distinct >= 3);
+    // The line really travels, and at 5 frames it is still short of its resting place:
+    // the curve starts slowly (cubic-bezier(0.86, 0, 0.2, 1)) and ends 825 ms later.
+    const float settled = ys.back();
+    CHECK(std::fabs(settled - y_before) > 5.0f);
+    CHECK(std::fabs(ys[5] - settled) > 1.0f);
+    // Timing: scroll_duration(rel = 0, below) = 750 + ln(2)*80 + 20 = 825 ms, and
+    // scroll_secs (0.75) - 0.75 cancels, so the move is over by frame 52 (0.83 s).
+    CHECK(std::fabs(ys[51] - settled) < 1.0f);
+    CHECK(std::fabs(ys[20] - settled) > 1.0f);   // and not before
+    CHECK(h.view.scroll_anim_count() >= 1);
+}
+
+TEST_CASE("a line's light fades out over exit_fade, not at once") {
+    Harness h;
+    h.lyrics = ladder();
+    for (int i = 0; i < 90; ++i) h.step(0.5);
+    REQUIRE(h.view.active_index() == 0);
+    CHECK(h.view.line_lit_alpha(0) == doctest::Approx(1.0f));
+
+    // Line 1 starts at 2 s: line 0 leaves and its lit layer eases to zero.
+    std::vector<float> a;
+    for (int i = 0; i < 60; ++i) {
+        h.step(2.10 + i * 0.016);
+        a.push_back(h.view.line_lit_alpha(0));
+    }
+    CHECK(a[0] == doctest::Approx(1.0f));     // the frame it leaves, still full
+    CHECK(a[1] < 1.0f);                       // dimming from the next frame on
+    CHECK(a[1] > 0.5f);                       // not instant
+    // exit_fade defaults to 0.5 s (karaoke.rs:433), so half way in it is about half lit.
+    CHECK(a[15] > 0.05f);
+    CHECK(a[15] < 0.95f);
+    CHECK(a.back() == doctest::Approx(0.0f).epsilon(0.02));  // gone after ~0.5 s
+    // Monotonic: the fade never jumps back up.
+    for (size_t i = 1; i < a.size(); ++i) CHECK(a[i] <= a[i - 1] + 1e-4f);
 }

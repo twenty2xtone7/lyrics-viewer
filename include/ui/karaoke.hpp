@@ -7,6 +7,7 @@
 #include <imgui.h>
 
 #include "lyrics/model.hpp"
+#include "style/motion.hpp"
 #include "style/preset.hpp"
 #include "text/galley.hpp"
 
@@ -73,6 +74,48 @@ struct Out {
     float active_h = 0.0f;
 };
 
+// A CSS transition on one value: eases from where it was to the new target, after a
+// delay (karaoke.rs `Trans`, :1133-1167).
+struct Trans {
+    float from = 0.0f, to = 0.0f;
+    double start = 0.0, dur = 0.2, delay = 0.0;
+    bool init = false;
+    Bezier ease = EASE;
+
+    [[nodiscard]] float value(double now) const {
+        if (!init) return to;
+        const float p = static_cast<float>(std::clamp((now - start - delay) / std::max(1e-3, dur), 0.0, 1.0));
+        return from + (to - from) * ease.at(p);
+    }
+    void set(float target, double now, double d, double del, Bezier e) {
+        if (!init) {
+            *this = Trans{target, target, now, d, del, true, e};
+        } else if (std::fabs(target - to) > 1e-4f) {
+            *this = Trans{value(now), target, now, d, del, true, e};
+        }
+    }
+    [[nodiscard]] bool moving(double now) const {
+        return init && std::fabs(from - to) > 1e-4f && now < start + delay + dur;
+    }
+};
+
+// One scroll: every line eases from `delta` above/below its new place
+// (karaoke.rs `ScrollAnim`, :1118-1124).
+struct ScrollAnim {
+    double start = 0.0;
+    float delta = 0.0f;
+    size_t active = 0;
+};
+
+// A line's own state (karaoke.rs `LineState`, :1169-1179).
+struct LineState {
+    bool selected = false;
+    // Wall time the exit animations started (line scale back, lit words fading).
+    std::optional<double> exit;
+    // Song time at exit: which words had started.
+    double exit_t = 0.0;
+};
+
 // The lyrics view's state between frames (karaoke.rs `View`, :1183-1221).
 class View {
 public:
@@ -83,12 +126,20 @@ public:
     [[nodiscard]] const std::vector<Block>& blocks() const { return blocks_; }
     [[nodiscard]] float scroll_top() const { return scroll_top_; }
     [[nodiscard]] int active_index() const { return active_; }
+    // The screen y each line was drawn at last frame, and its lit layer's opacity.
+    [[nodiscard]] float line_y(size_t i) const { return i < last_y_.size() ? last_y_[i] : 0.0f; }
+    [[nodiscard]] float line_lit_alpha(size_t i) const { return i < last_lit_.size() ? last_lit_[i] : 0.0f; }
+    [[nodiscard]] size_t scroll_anim_count() const { return scrolls_.size(); }
 
 private:
     void relayout(const Frame& f, float width);
     [[nodiscard]] float line_top(int i) const { return pad_top_ + blocks_[static_cast<size_t>(i)].top; }
 
     std::vector<Block> blocks_;
+    std::vector<LineState> states_;
+    std::vector<ScrollAnim> scrolls_;
+    std::vector<float> last_y_;
+    std::vector<float> last_lit_;
     uint64_t layout_key_ = 0;
     float layout_width_ = 0.0f;
     float content_h_ = 0.0f;
@@ -97,6 +148,10 @@ private:
     bool scroll_set_ = false;
     int active_ = -1;
     int last_active_ = -1;
+    double last_wall_ = 0.0;
+    bool last_playing_ = false;
+    double exit_secs_ = 0.5;
+    double exit_delay_ = 0.0;
     double last_t_ = 0.0;
     double scroll_anim_from_ = 0.0;
     double scroll_anim_at_ = 0.0;

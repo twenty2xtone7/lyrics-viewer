@@ -170,6 +170,29 @@ void push_gradient_quad(ImDrawList* dl, ImVec2 a, ImVec2 b, ImVec2 uv0, ImVec2 u
     }
 }
 
+// Whether a line sits on the side the scroll is coming from (karaoke.rs:2206).
+bool is_above(long rel, float delta) {
+    const bool up = delta < 0.0f;
+    return (rel < 0 && !up) || (rel > 0 && up);
+}
+
+// A theme's `scroll_curve`: seconds for a line `rel` lines from the sung one (karaoke.rs:2212).
+double curve_duration(long rel, float delta, const std::array<float, 5>& c) {
+    const double i = static_cast<double>(std::labs(rel));
+    const double log = std::log(i + 1.0);
+    const double ms = is_above(rel, delta) ? static_cast<double>(c[0]) + log * static_cast<double>(c[1])
+                                           : static_cast<double>(c[2]) + log * static_cast<double>(c[3]) + i * static_cast<double>(c[4]);
+    return ms / 1000.0;
+}
+
+// The extension's own ramp when a theme names no curve (karaoke.rs:2218).
+double scroll_duration(long rel, float delta) {
+    const bool above = is_above(rel, delta);
+    const double i = static_cast<double>(std::labs(rel));
+    if (above) return (750.0 + std::min(i, 6.0) * 20.0) / 1000.0;
+    return (750.0 + std::log(i + 2.0) * 80.0 + (i + 1.0) * 20.0) / 1000.0;
+}
+
 // A line's opacity and blur by distance from the active one (karaoke.rs `Cfg::look`).
 std::pair<float, float> line_look(const LyricStyle& s, int distance, bool past, bool line_synced) {
     const std::vector<std::array<float, 2>>& table =
@@ -312,93 +335,187 @@ Out View::show(ImDrawList* dl, Rect rect, const Frame& f) {
 
     const bool richsync = f.lyrics->sync == Sync::Word;
     const double t = f.t + (richsync ? RICHSYNC_OFFSET : LINE_OFFSET);
-    const bool jumped = std::fabs(t - last_t_) > TIME_JUMP;
+    // Paused (or just resumed) the wall clock runs on alone: only the song's time says it jumped.
+    const double drift = (f.playing && last_playing_) ? t - last_t_ - (f.now - last_wall_) : t - last_t_;
+    const bool jumped = std::fabs(drift) > TIME_JUMP || last_wall_ == 0.0;
+    last_playing_ = f.playing;
     last_t_ = t;
+    last_wall_ = f.now;
 
-    // Selection: the line being sung (karaoke.rs:1432-1457).
+    const int lines_n = static_cast<int>(blocks_.size());
+    if (states_.size() != blocks_.size()) states_.resize(blocks_.size());
+
+    exit_secs_ = s.exit_fade ? std::max(0.01f, (*s.exit_fade)[0]) : FADE_OUT;
+    exit_delay_ = s.exit_fade ? (*s.exit_fade)[1] : 0.0;
+
+    // The line being sung, and the active run for the scroll (karaoke.rs:1432-1500).
     const double early = f.playing ? 2.0 : 0.0;
-    int active = -1;
-    for (size_t i = 0; i < blocks_.size(); ++i) {
-        const Block& b = blocks_[i];
-        double next = std::numeric_limits<double>::infinity();
-        for (size_t k = i + 1; k < blocks_.size(); ++k) { next = blocks_[k].start; break; }
-        const double end = std::max<double>(next, b.start + static_cast<double>(b.dur) + 0.05);
-        if (t + early >= b.start && t < end) { active = static_cast<int>(i); break; }
+    std::vector<int> active;
+    int active_real = -1;
+    for (int i = 0; i < lines_n; ++i) {
+        const Block& b = blocks_[static_cast<size_t>(i)];
+        const double next = (i + 1 < lines_n) ? blocks_[static_cast<size_t>(i + 1)].start : std::numeric_limits<double>::infinity();
+        const double end = std::max<double>(next, b.start + b.dur + 0.05);
+        LineState& st = states_[static_cast<size_t>(i)];
+        const bool selected = t + early >= b.start && t < end;
+        if (selected && !st.selected) {
+            st.selected = true;
+            st.exit.reset();
+        } else if (!selected && st.selected) {
+            st.selected = false;
+            const double stale = end + FADE_OUT + 0.05;
+            st.exit = ((f.playing || jumped) && t <= stale) ? std::optional<double>(f.now) : std::nullopt;
+            st.exit_t = t;
+        } else if (!selected && jumped) {
+            st.exit.reset();
+        }
+        if (st.exit && f.now - *st.exit > std::max(exit_secs_ + exit_delay_, static_cast<double>(s.scale_secs))) {
+            st.exit.reset();
+        }
+        if (st.exit) out.animating = true;
+        if (selected && active_real < 0) active_real = i;
     }
-    active_ = active;
-    if (active >= 0 && blocks_[static_cast<size_t>(active)].height > rect.GetHeight()) out.active_h = blocks_[static_cast<size_t>(active)].height;
 
-    // Scroll: the current line's top, eased (karaoke.rs's scroll_secs / scroll_ease).
+    // The lines the scroll follows: the selected one, else the first.
+    active.push_back(active_real >= 0 ? active_real : 0);
+
+    active_ = active_real;
+
+    // Scroll target: `computeActiveLinesScrollTop` (karaoke.rs:1561-1589).
     const double scroll_time = t + s.scroll_offset;
-    int target = 0;
-    for (size_t i = 0; i < blocks_.size(); ++i) {
-        if (scroll_time >= blocks_[i].start) target = static_cast<int>(i);
-    }
-    if (jumped || !scroll_set_) {
-        scroll_top_ = line_top(target) - rect.GetHeight() * f.anchor.value_or(s.anchor);
-        scroll_set_ = true;
-        scroll_from_ = scroll_top_;
-        scroll_anim_at_ = f.now;
-    }
-    const double target_top = line_top(target) - rect.GetHeight() * f.anchor.value_or(s.anchor);
-    const double elapsed = f.now - scroll_anim_at_;
-    const float k = EASE_OUT.at(static_cast<float>(std::clamp(elapsed / std::max(0.01, static_cast<double>(s.scroll_secs)), 0.0, 1.0)));
-    scroll_top_ = lerp(scroll_from_, static_cast<float>(target_top), k);
-    const float max_scroll = std::max(0.0f, content_h_ - rect.GetHeight());
-    scroll_top_ = std::clamp(scroll_top_, 0.0f, max_scroll);
+    const int last = active.back();
+    const float view_h = rect.GetHeight();
+    const float offset = view_h * f.anchor.value_or(s.anchor);
+    const auto pos_of = [&](int i) { return static_cast<float>(blocks_[static_cast<size_t>(i)].top); };
+    const auto h_of = [&](int i) { return blocks_[static_cast<size_t>(i)].height; };
 
-    if (k < 1.0f) out.animating = true;
+    int anchor_line = -1;
+    if (scroll_time >= blocks_[static_cast<size_t>(last)].start) anchor_line = last;
+
+    float centre = 0.0f;
+    for (int i : active) centre += pos_of(i) + h_of(i) / 2.0f;
+    centre /= static_cast<float>(active.size());
+
+    float top = centre - offset;
+    top = std::max(top, pos_of(last) + h_of(last) - view_h);
+    top = std::min(top, pos_of(last));
+    if (anchor_line >= 0) {
+        top = std::max(top, pos_of(anchor_line) + h_of(anchor_line) - view_h);
+        top = std::min(top, pos_of(anchor_line));
+    }
+    const float max_scroll = std::max(0.0f, content_h_ - view_h);
+    top = std::clamp(top, 0.0f, max_scroll);
+
+    if (!scroll_set_) {
+        scroll_top_ = top;
+        scroll_set_ = true;
+    } else if (std::fabs(top - scroll_top_) > 2.0f) {
+        // Jump to the new place; every line eases from where it was (karaoke.rs:1593-1596).
+        scrolls_.push_back(ScrollAnim{f.now, top - scroll_top_, static_cast<size_t>(last)});
+        scroll_top_ = top;
+    }
+
+    // Scroll animations: per line, eased from where it was (karaoke.rs:1639-1645).
+    scrolls_.erase(std::remove_if(scrolls_.begin(), scrolls_.end(),
+                                  [&](const ScrollAnim& a) { return f.now - a.start >= 2.0; }),
+                   scrolls_.end());
+    out.animating |= !scrolls_.empty();
     if (f.playing) out.animating = true;
 
-    // Paint.
+    // Paint. Every line sits at its place plus the scroll animations' eased offset
+    // (karaoke.rs:1669-1692).
+    last_y_.assign(blocks_.size(), 0.0f);
+    last_lit_.assign(blocks_.size(), 0.0f);
     dl->PushClipRect(rect.Min, rect.Max, true);
     const Color32 accent = f.accent;
-    const float spacing = s.letter_spacing_em * std::max(1.0f, s.rem * (s.font_rem.empty() ? 3.0f : s.font_rem.front()[1]) * f.scale);
+    const float origin_y = rect.Min.y - scroll_top_ + pad_top_;
+    const Bezier scroll_ease{s.scroll_ease[0], s.scroll_ease[1], s.scroll_ease[2], s.scroll_ease[3]};
 
     for (size_t i = 0; i < blocks_.size(); ++i) {
         const Block& b = blocks_[i];
-        const float y = rect.Min.y + line_top(static_cast<int>(i)) - scroll_top_;
-        if (y > rect.Max.y + b.height || y + b.height < rect.Min.y) continue;
+        float dy = 0.0f;
+        for (const ScrollAnim& a : scrolls_) {
+            const long rel = static_cast<long>(i) - static_cast<long>(a.active);
+            const double d = s.scroll_curve ? curve_duration(rel, a.delta, *s.scroll_curve)
+                                            : scroll_duration(rel, a.delta) + s.scroll_secs - 0.75;
+            const float p = static_cast<float>(std::clamp((f.now - a.start) / std::max(0.01, d), 0.0, 1.0));
+            dy += a.delta * (1.0f - scroll_ease.at(p));
+        }
+        const float y = origin_y + b.top + dy;
+        if (y > rect.Max.y + 40.0f || y + b.height < rect.Min.y - 40.0f) continue;
 
-        const bool is_active = static_cast<int>(i) == active;
+        const bool is_active = static_cast<int>(i) == active_;
+        const LineState& st = states_[i];
+
         // Lines grow from rest_scale to active_scale as they start (karaoke.rs scale_secs).
         const double since = t - b.start;
         const float sk = EASE.at(static_cast<float>(std::clamp(since / std::max(0.001, static_cast<double>(s.scale_secs)), 0.0, 1.0)));
         const float line_scale = is_active ? lerp(s.rest_scale, s.active_scale, sk) : s.rest_scale;
         const ImVec2 line_c(rect.GetCenter().x, y + b.height * 0.5f);
-        const int distance = active < 0 ? 0 : std::abs(static_cast<int>(i) - active);
-        auto [opacity, blur] = line_look(s, distance, static_cast<int>(i) < active, !richsync);
-        (void)blur;
-        if (is_active) opacity = 1.0f;
+
+        // The lit layer's own opacity: full while sung, then eased back to the theme's
+        // resting alpha over `exit_fade` after the line ends (karaoke.rs:2430-2444).
+        float lit_line = 0.0f;
+        if (st.exit) {
+            const float end_alpha = s.sung_fade ? (*s.sung_fade)[0] : 0.0f;
+            const float p = static_cast<float>(std::clamp((f.now - *st.exit - exit_delay_) / exit_secs_, 0.0, 1.0));
+            lit_line = lerp(1.0f, end_alpha, EASE.at(p));
+        } else if (is_active) {
+            lit_line = 1.0f;
+        }
+
+        last_y_[i] = y;
+        last_lit_[i] = lit_line;
 
         if (b.instrumental) {
             // The break: Better Lyrics' note, filling with the break's progress.
-            const double p = std::clamp((scroll_time - b.start) / std::max(1.0, static_cast<double>(b.dur)), 0.0, 1.0);
+            const double p = std::clamp((t - b.start) / std::max(1.0, b.dur), 0.0, 1.0);
             const Color32 c = with_alpha(paint(s.sung_color, accent), s.dim_alpha + (1.0f - s.dim_alpha) * static_cast<float>(p));
-            const std::string note = "\u266a";
-            Galley g = layout_text(f.font, note, 0.0f, 0.0f, 1, false);
+            Galley g = layout_text(f.font, "\u266a", 0.0f, 0.0f, 1, false);
             paint_galley(dl, g, ImVec2(rect.GetCenter().x - g.width * 0.5f, y + (b.height - g.height) * 0.5f), c.to_u32());
             continue;
         }
 
         for (const Word& w : b.words) {
             const ImVec2 at(rect.Min.x + w.x, y + w.y);
-            const Color32 dim = with_alpha(paint(s.sung_color, accent), s.dim_alpha * opacity);
+            const Color32 dim = with_alpha(paint(s.sung_color, accent), s.dim_alpha);
             paint_galley(dl, w.galley, at, dim.to_u32());
 
-            if (!is_active) continue;
+            // What the lit copy shows this frame.
+            float word_lit = 0.0f;
+            float look_start = SWIPE_START.second;
+            float look_end = SWIPE_END.second;
+            const double e = t - w.start;
+            if (st.exit) {
+                // Words that had started when the line left keep their light, fading.
+                if (st.exit_t < w.start) continue;
+                word_lit = lit_line;
+            } else if (is_active) {
+                // The theme's sweep_end, else (SWIPE_START.1, SWIPE_END.1) = (1.4, 1.5):
+                // the 0.1-word soft edge travels the whole word (karaoke.rs:456).
+                const std::pair<float, float> sweep_end =
+                    s.sweep_end ? std::pair<float, float>{(*s.sweep_end)[0], (*s.sweep_end)[1]}
+                                : std::pair<float, float>{SWIPE_START.second, SWIPE_END.second};
+                const WordLook look = word_look(w, t, s, sweep_end, b.start, true);
+                word_lit = look.opacity;
+                look_start = look.start;
+                look_end = look.end;
+                // Sung words settling to their resting alpha (karaoke.rs `word_look`'s `rest`).
+                if (s.sung_fade && e > w.dur) {
+                    const float p = static_cast<float>(std::clamp((e - w.dur) / std::max(0.01f, (*s.sung_fade)[1]), 0.0, 1.0));
+                    word_lit = lerp(word_lit, (*s.sung_fade)[0], EASE.at(p));
+                }
+            } else {
+                continue;
+            }
+            if (word_lit <= 0.001f) continue;
 
-            const WordLook look = word_look(w, t, s, {s.sweep_end ? (*s.sweep_end)[0] : SWIPE_END.first,
-                                                       s.sweep_end ? (*s.sweep_end)[1] : SWIPE_END.second},
-                                            static_cast<double>(b.start), true);
-            if (look.opacity <= 0.0f) continue;
-
-            const Color32 lit = with_alpha(paint(s.sung_color, accent), s.active_alpha * opacity * look.opacity);
+            const Color32 lit = with_alpha(paint(s.sung_color, accent), s.active_alpha * word_lit);
             const bool by_letter = f.letter_wave && s.letter_wave.on && !w.line_synced;
             const size_t letters = w.galley.rows.empty() ? 1 : w.galley.rows[0].glyphs.size();
-            const auto waves = by_letter ? letter_waves(letters, std::max(0.0, w.dur), s.letter_wave.secs) : std::vector<std::pair<double, double>>{};
+            const auto waves = by_letter ? letter_waves(letters, std::max(0.0, w.dur), s.letter_wave.secs)
+                                         : std::vector<std::pair<double, double>>{};
             const bool long_word = w.dur > LONG_WORD;
-            const double e = t - w.start;
 
             dl->PushTextureID(ImGui::GetIO().Fonts->TexID);
             size_t idx = 0;
@@ -426,18 +543,16 @@ Out View::show(ImDrawList* dl, Rect rect, const Frame& f) {
                     }
                     float xs, xe;
                     if (by_letter) {
-                        // Index space: X = letter + (x - left) / width (karaoke.rs lit_gradient).
                         const float n = static_cast<float>(std::max<size_t>(1, letters));
                         const float i_ = static_cast<float>(idx);
                         const float wpx = std::max(1e-6f, bb.x - a.x);
-                        xs = a.x + (look.start * n - i_) * wpx;
-                        xe = a.x + (look.end * n - i_) * wpx;
+                        xs = a.x + (look_start * n - i_) * wpx;
+                        xe = a.x + (look_end * n - i_) * wpx;
                     } else {
-                        // One gradient across the word's whole box: a smooth wipe.
                         const float wx0 = at.x + w.x * line_scale;
                         const float wx1 = wx0 + w.w * line_scale;
-                        xs = wx0 + (wx1 - wx0) * look.start;
-                        xe = wx0 + (wx1 - wx0) * look.end;
+                        xs = wx0 + (wx1 - wx0) * look_start;
+                        xe = wx0 + (wx1 - wx0) * look_end;
                     }
                     push_gradient_quad(dl, a, bb, gl.uv0, gl.uv1, lit.to_u32(), xs, xe);
                     ++idx;
