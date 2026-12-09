@@ -282,3 +282,39 @@ TEST_CASE("a line's light fades out over exit_fade, not at once") {
     // Monotonic: the fade never jumps back up.
     for (size_t i = 1; i < a.size(); ++i) CHECK(a[i] <= a[i - 1] + 1e-4f);
 }
+
+TEST_CASE("the dim and lit copies sit on top of each other, even while fading") {
+    // The ghost was the lit layer being scaled while the dim one was not: during the
+    // 0.166 s grow-in and the whole 0.5 s exit fade the two were 5 % apart.
+    Harness h;
+    h.lyrics = ladder();
+    for (int i = 0; i < 90; ++i) h.step(0.5);
+
+    // First frame after line 0 leaves: its light is still bright, its scale is the rest one.
+    h.step(2.10);
+    const float y0 = h.view.line_y(0);
+    const float y1 = h.view.line_y(1);
+
+    ImGui::NewFrame();
+    Out o = h.view.show(ImGui::GetBackgroundDrawList(), h.rect, h.frame(2.10));
+    (void)o;
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+
+    float lit_min = 1e9f, dim_min = 1e9f;
+    int lit_n = 0, dim_n = 0;
+    for (int i = 0; i < dl->VtxBuffer.Size; ++i) {
+        const ImDrawVert& v = dl->VtxBuffer[i];
+        const int a = (v.col >> 24) & 0xFF;
+        const bool on_line0 = v.pos.y >= y0 - 4.0f && v.pos.y <= y0 + 90.0f;
+        const bool on_line1 = v.pos.y >= y1 - 4.0f && v.pos.y <= y1 + 90.0f;
+        if (!on_line0 || on_line1) continue;
+        if (a > 200) { lit_min = std::min(lit_min, v.pos.x); ++lit_n; }
+        else if (a > 40 && a < 110) { dim_min = std::min(dim_min, v.pos.x); ++dim_n; }
+    }
+    ImGui::EndFrame();
+
+    REQUIRE(lit_n > 0);
+    REQUIRE(dim_n > 0);
+    // Same left edge for both layers: no offset ghost.
+    CHECK(std::fabs(lit_min - dim_min) < 1.0f);
+}

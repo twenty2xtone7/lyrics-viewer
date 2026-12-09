@@ -40,4 +40,8 @@ float text_width(ImFont* font, const std::string& text, float letter_spacing);
 // Draws a galley at `at`, tinted `color`.
 void paint_galley(ImDrawList* dl, const Galley& g, ImVec2 at, ImU32 color);
 
+// Draws it scaled about `centre` — the same transform the lit copy gets, so the two
+// layers stay on top of each other (karaoke.rs draws both through one `Xf`).
+void paint_galley_scaled(ImDrawList* dl, const Galley& g, ImVec2 at, ImU32 color, float scale, ImVec2 centre);
+
 } // namespace lv

@@ -95,4 +95,22 @@ void paint_galley(ImDrawList* dl, const Galley& g, ImVec2 at, ImU32 color) {
     dl->PopTextureID();
 }
 
+void paint_galley_scaled(ImDrawList* dl, const Galley& g, ImVec2 at, ImU32 color, float scale, ImVec2 centre) {
+    if (!dl) return;
+    dl->PushTextureID(ImGui::GetIO().Fonts->TexID);
+    for (size_t r = 0; r < g.rows.size(); ++r) {
+        const float dy = static_cast<float>(r) * (g.height / static_cast<float>(std::max<size_t>(1, g.rows.size())));
+        for (const Glyph& gl : g.rows[r].glyphs) {
+            ImVec2 a(at.x + gl.pos.x, at.y + gl.pos.y + dy);
+            ImVec2 b(a.x + gl.size.x, a.y + gl.size.y);
+            if (scale != 1.0f) {
+                a = ImVec2(centre.x + (a.x - centre.x) * scale, centre.y + (a.y - centre.y) * scale);
+                b = ImVec2(centre.x + (b.x - centre.x) * scale, centre.y + (b.y - centre.y) * scale);
+            }
+            dl->AddImage(ImGui::GetIO().Fonts->TexID, a, b, gl.uv0, gl.uv1, color);
+        }
+    }
+    dl->PopTextureID();
+}
+
 } // namespace lv

@@ -138,6 +138,7 @@ private:
     std::vector<Block> blocks_;
     std::vector<LineState> states_;
     std::vector<ScrollAnim> scrolls_;
+    std::vector<int> last_scroll_;
     std::vector<float> last_y_;
     std::vector<float> last_lit_;
     uint64_t layout_key_ = 0;

@@ -376,44 +376,85 @@ Out View::show(ImDrawList* dl, Rect rect, const Frame& f) {
         if (selected && active_real < 0) active_real = i;
     }
 
-    // The lines the scroll follows: the selected one, else the first.
-    active.push_back(active_real >= 0 ? active_real : 0);
+    // The lines the scroll follows: those inside `early_scroll` of the scroll time, the
+    // way `tickView` collects them (karaoke.rs:1483-1492). Not just the one being sung —
+    // between lines the next one is already here, so the view never falls back to the top.
+    const double scroll_time = t + s.scroll_offset;
+    active.clear();
+    for (int i = 0; i < lines_n; ++i) {
+        const Block& b = blocks_[static_cast<size_t>(i)];
+        const double next = (i + 1 < lines_n) ? blocks_[static_cast<size_t>(i + 1)].start
+                                              : std::numeric_limits<double>::infinity();
+        if (scroll_time >= b.start - s.early_scroll && (scroll_time < next || scroll_time < b.start + b.dur)) {
+            active.push_back(i);
+        }
+    }
+    if (active.empty()) active.push_back(0);
+
+    // A lyric only scrolls when the sung line changes, or on a seek (karaoke.rs:1478-1500).
+    bool new_lyric = jumped;
+    for (int i : active) {
+        if (scroll_time >= blocks_[static_cast<size_t>(i)].start &&
+            std::find(last_scroll_.begin(), last_scroll_.end(), i) == last_scroll_.end()) {
+            new_lyric = true;
+        }
+    }
+    bool left_user_scroll = false;
+    (void)left_user_scroll;
 
     active_ = active_real;
 
-    // Scroll target: `computeActiveLinesScrollTop` (karaoke.rs:1561-1589).
-    const double scroll_time = t + s.scroll_offset;
+    // Scroll target: `computeActiveLinesScrollTop` (karaoke.rs:1551-1589).
     const int last = active.back();
     const float view_h = rect.GetHeight();
     const float offset = view_h * f.anchor.value_or(s.anchor);
     const auto pos_of = [&](int i) { return static_cast<float>(blocks_[static_cast<size_t>(i)].top); };
     const auto h_of = [&](int i) { return blocks_[static_cast<size_t>(i)].height; };
 
-    int anchor_line = -1;
-    if (scroll_time >= blocks_[static_cast<size_t>(last)].start) anchor_line = last;
+    // Only the lines still being sung count: the last `ENDING_THRESHOLD` of the last one
+    // is the hand-over to the next.
+    std::vector<int> sung;
+    for (size_t k = 0; k < active.size(); ++k) {
+        const int i = active[k];
+        const Block& b = blocks_[static_cast<size_t>(i)];
+        if (scroll_time < b.start + b.dur - ENDING_THRESHOLD || k == active.size() - 1) sung.push_back(i);
+    }
+    if (sung.empty()) sung = active;
+
+    int anchor_line = sung.back();
+    for (auto it = sung.rbegin(); it != sung.rend(); ++it) {
+        const Block& b = blocks_[static_cast<size_t>(*it)];
+        if (b.start <= scroll_time && scroll_time < b.start + b.dur) { anchor_line = *it; break; }
+    }
+    if (!(blocks_[static_cast<size_t>(anchor_line)].start <= scroll_time)) {
+        anchor_line = sung.front();
+        for (auto it = sung.rbegin(); it != sung.rend(); ++it) {
+            if (blocks_[static_cast<size_t>(*it)].start <= scroll_time) { anchor_line = *it; break; }
+        }
+    }
 
     float centre = 0.0f;
-    for (int i : active) centre += pos_of(i) + h_of(i) / 2.0f;
-    centre /= static_cast<float>(active.size());
+    for (int i : sung) centre += pos_of(i) + h_of(i) / 2.0f;
+    centre /= static_cast<float>(sung.size());
 
     float top = centre - offset;
     top = std::max(top, pos_of(last) + h_of(last) - view_h);
     top = std::min(top, pos_of(last));
-    if (anchor_line >= 0) {
-        top = std::max(top, pos_of(anchor_line) + h_of(anchor_line) - view_h);
-        top = std::min(top, pos_of(anchor_line));
-    }
+    top = std::min(top, pos_of(sung.front()));
+    top = std::max(top, pos_of(anchor_line) + h_of(anchor_line) - view_h);
+    top = std::min(top, pos_of(anchor_line));
     const float max_scroll = std::max(0.0f, content_h_ - view_h);
     top = std::clamp(top, 0.0f, max_scroll);
 
     if (!scroll_set_) {
         scroll_top_ = top;
         scroll_set_ = true;
-    } else if (std::fabs(top - scroll_top_) > 2.0f) {
+    } else if (new_lyric && std::fabs(top - scroll_top_) > 2.0f) {
         // Jump to the new place; every line eases from where it was (karaoke.rs:1593-1596).
         scrolls_.push_back(ScrollAnim{f.now, top - scroll_top_, static_cast<size_t>(last)});
         scroll_top_ = top;
     }
+    last_scroll_ = active;
 
     // Scroll animations: per line, eased from where it was (karaoke.rs:1639-1645).
     scrolls_.erase(std::remove_if(scrolls_.begin(), scrolls_.end(),
@@ -478,8 +519,10 @@ Out View::show(ImDrawList* dl, Rect rect, const Frame& f) {
 
         for (const Word& w : b.words) {
             const ImVec2 at(rect.Min.x + w.x, y + w.y);
+            // Both layers go through the same line transform, so they never drift apart
+            // (karaoke.rs paints the dim and lit copies inside one `Xf`).
             const Color32 dim = with_alpha(paint(s.sung_color, accent), s.dim_alpha);
-            paint_galley(dl, w.galley, at, dim.to_u32());
+            paint_galley_scaled(dl, w.galley, at, dim.to_u32(), line_scale, line_c);
 
             // What the lit copy shows this frame.
             float word_lit = 0.0f;
@@ -511,7 +554,8 @@ Out View::show(ImDrawList* dl, Rect rect, const Frame& f) {
             if (word_lit <= 0.001f) continue;
 
             const Color32 lit = with_alpha(paint(s.sung_color, accent), s.active_alpha * word_lit);
-            const bool by_letter = f.letter_wave && s.letter_wave.on && !w.line_synced;
+            const bool exiting = st.exit.has_value();
+            const bool by_letter = f.letter_wave && s.letter_wave.on && !w.line_synced && !exiting;
             const size_t letters = w.galley.rows.empty() ? 1 : w.galley.rows[0].glyphs.size();
             const auto waves = by_letter ? letter_waves(letters, std::max(0.0, w.dur), s.letter_wave.secs)
                                          : std::vector<std::pair<double, double>>{};
@@ -535,7 +579,7 @@ Out View::show(ImDrawList* dl, Rect rect, const Frame& f) {
                         a = ImVec2(line_c.x + (a.x - line_c.x) * line_scale, line_c.y + (a.y - line_c.y) * line_scale);
                         bb = ImVec2(line_c.x + (bb.x - line_c.x) * line_scale, line_c.y + (bb.y - line_c.y) * line_scale);
                     }
-                    if (s.wobble && !by_letter && e >= 0.0) {
+                    if (s.wobble && !by_letter && !exiting && e >= 0.0) {
                         auto [tx, sx] = wobble(e, s.wobble_secs);
                         const float cx = a.x + gl.size.x * 0.5f;
                         a.x = cx + (a.x - cx) * sx + tx * gl.size.y;
