@@ -200,11 +200,12 @@ struct Harness {
     View view;
     Rect rect{ImVec2(0, 0), ImVec2(600, 300)};
     double now = 0.0;
+    int key = 3;   // the layout cache key: a different song needs a different one
 
     Frame frame(double t) {
         Frame f;
         f.lyrics = &lyrics;
-        f.key = 3;
+        f.key = key;
         f.t = t;
         f.playing = true;
         f.now = now;
@@ -396,4 +397,45 @@ TEST_CASE("clicking a line seeks to its start") {
 
     REQUIRE(o.seek.has_value());
     CHECK(*o.seek == doctest::Approx(h.view.blocks()[1].start));
+}
+
+TEST_CASE("words keep their spaces") {
+    // Regression: whitespace parts were dropped and word_gap_em is 0, so TTML sang
+    // "itwasmergedlikethis".
+    Harness h;
+    h.lyrics = Lyrics{};
+    Line l;
+    l.start = 0;
+    l.dur = 2000;
+    l.text = "hey boy";
+    l.parts = {Part{0, 500, "hey", false}, Part{500, 0, " ", false}, Part{500, 500, "boy", false}};
+    h.lyrics.lines.push_back(l);
+    h.lyrics.sync = Sync::Word;
+    h.step(0.1);
+
+    const auto& words = h.view.blocks()[0].words;
+    REQUIRE(words.size() == 2);
+    const float gap = words[1].x - (words[0].x + words[0].w);
+    CHECK(gap > 3.0f);                       // a real space, not zero
+    CHECK(gap < 40.0f);                      // and not a runaway one
+
+    // Enhanced LRC keeps the space inside the timed part ("hey " / "boy"): split it too.
+    // (Reusing the harness: a second Headless would be a second ImGui context.)
+    Line l2;
+    l2.start = 0;
+    l2.dur = 2000;
+    l2.text = "hey boy";
+    l2.parts = {Part{0, 1000, "hey ", false}, Part{1000, 1000, "boy", false}};
+    Lyrics ly2;
+    ly2.lines.push_back(l2);
+    ly2.sync = Sync::Word;
+    h.lyrics = ly2;
+    h.key = 4;   // force a relayout
+    h.step(0.2);
+    REQUIRE(h.view.blocks().size() == 1);
+    const auto& w2 = h.view.blocks()[0].words;
+    REQUIRE(w2.size() == 2);
+    const float gap2 = w2[1].x - (w2[0].x + w2[0].w);
+    CHECK(gap2 > 3.0f);
+    CHECK(gap2 < 40.0f);
 }

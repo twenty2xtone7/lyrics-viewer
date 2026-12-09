@@ -31,6 +31,7 @@ struct Word {
     bool line_synced = false;
     bool bg = false;
     Galley galley;
+    bool space_before = false;  // a whitespace run preceded this word
 };
 
 // A line (or an instrumental break), laid out (karaoke.rs `Block`, :584-603).

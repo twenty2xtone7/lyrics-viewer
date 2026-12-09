@@ -247,19 +247,56 @@ void View::relayout(const Frame& f, float width) {
             // Words from the parts when the line is word-timed, else its text as one word.
             std::vector<Word> words;
             const bool timed = !line.parts.empty();
+            // A space is its own part in TTML (`p` children), and the original keeps it as a
+            // token: `space_w` is added before the next word (karaoke.rs:619-660, :741).
+            const float space_w = std::max(f.font->GetCharAdvance(' '), size * 0.25f) + s.word_gap_em * size;
+            bool pending_space = false;
+            const auto u8_len = [](const std::string& t) {
+                size_t c = 0;
+                for (unsigned char ch : t) if ((ch & 0xC0) != 0x80) ++c;
+                return std::max<size_t>(1, c);
+            };
+            const auto u8_at = [](const std::string& t, size_t bytes) {
+                size_t c = 0;
+                for (size_t i = 0; i < bytes && i < t.size(); ++i)
+                    if ((static_cast<unsigned char>(t[i]) & 0xC0) != 0x80) ++c;
+                return c;
+            };
             if (timed) {
+                // `splitPartIntoTokens`: every part is split into whitespace and non-space
+                // runs, the part's time pro-rated by characters (karaoke.rs:619-660).
                 for (const Part& p : line.parts) {
-                    Word w;
-                    w.start = p.start / 1000.0;
-                    w.dur = p.dur / 1000.0;
-                    w.text = p.text;
-                    w.bg = p.bg;
-                    w.line_synced = p.dur == 0;
-                    if (w.text.find_first_not_of(" \t\n\r") == std::string::npos) continue;
-                    w.galley = layout_text(f.font, w.text, spacing, 0.0f, 1, false);
-                    w.w = w.galley.width;
-                    w.h = w.galley.height;
-                    words.push_back(std::move(w));
+                    const size_t n = u8_len(p.text);
+                    const double base = p.start / 1000.0, span = p.dur / 1000.0;
+                    for (size_t i = 0; i < p.text.size();) {
+                        const bool ws = p.text[i] == ' ' || p.text[i] == '\t' || p.text[i] == '\n' || p.text[i] == '\r';
+                        size_t j = i;
+                        while (j < p.text.size()) {
+                            const char c = p.text[j];
+                            const bool w2 = c == ' ' || c == '\t' || c == '\n' || c == '\r';
+                            if (w2 != ws) break;
+                            ++j;
+                        }
+                        const size_t c0 = u8_at(p.text, i), c1 = u8_at(p.text, j);
+                        const std::string run = p.text.substr(i, j - i);
+                        i = j;
+                        if (ws) {
+                            pending_space = pending_space || !words.empty();
+                            continue;
+                        }
+                        Word w;
+                        w.start = base + span * (static_cast<double>(c0) / static_cast<double>(n));
+                        w.dur = span * (static_cast<double>(c1 - c0) / static_cast<double>(n));
+                        w.text = run;
+                        w.bg = p.bg;
+                        w.line_synced = p.dur == 0;
+                        w.space_before = pending_space;
+                        pending_space = false;
+                        w.galley = layout_text(f.font, w.text, spacing, 0.0f, 1, false);
+                        w.w = w.galley.width;
+                        w.h = w.galley.height;
+                        words.push_back(std::move(w));
+                    }
                 }
             } else {
                 Word w;
@@ -274,21 +311,23 @@ void View::relayout(const Frame& f, float width) {
             }
 
             // Flow the words into rows, centred.
-            const float gap = s.word_gap_em * size;
+            const float gap = 0.0f;  // folded into space_w above
             float pen = 0.0f, row_y = 0.0f, row_h = size;
             std::vector<float> row_widths;
             std::vector<size_t> row_start;
             float row_w = 0.0f;
             row_start.push_back(0);
             for (size_t i = 0; i < words.size(); ++i) {
-                const float adv = words[i].w + (i > 0 ? gap : 0.0f);
+                const bool first_of_row = (row_start.back() == i);
+                const float sp = (first_of_row || !words[i].space_before) ? 0.0f : space_w;
+                const float adv = words[i].w + sp + gap;
                 if (pen > 0.0f && pen + adv > content_w) {
                     row_widths.push_back(pen);
                     row_start.push_back(i);
                     pen = 0.0f;
                     row_h += line_h;
                 }
-                pen += adv;
+                pen += (row_start.back() == i) ? words[i].w : adv;
             }
             row_widths.push_back(pen);
             if (row_widths.size() > 1) row_h += line_h;
@@ -305,7 +344,9 @@ void View::relayout(const Frame& f, float width) {
                     pen = 0.0f;
                     row_y += line_h;
                 }
-                const float x = (content_w - row_widths[row]) * 0.5f + pen;
+                const bool first_of_row = (row_start[row] == i);
+                const float sp = (first_of_row || !words[i].space_before) ? 0.0f : space_w;
+                const float x = (content_w - row_widths[row]) * 0.5f + pen + sp;
                 words[i].x = x;
                 words[i].y = row_y + (line_h - words[i].h) * 0.5f;
                 pen += words[i].w + gap;
