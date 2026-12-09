@@ -488,10 +488,26 @@ Out View::show(ImDrawList* dl, Rect rect, const Frame& f) {
         const bool is_active = static_cast<int>(i) == active_;
         const LineState& st = states_[i];
 
-        // Lines grow from rest_scale to active_scale as they start (karaoke.rs scale_secs).
-        const double since = t - b.start;
-        const float sk = EASE.at(static_cast<float>(std::clamp(since / std::max(0.001, static_cast<double>(s.scale_secs)), 0.0, 1.0)));
-        const float line_scale = is_active ? lerp(s.rest_scale, s.active_scale, sk) : s.rest_scale;
+        // Line scale: rest_scale at rest, active_scale while sung — entering at its start
+        // with `scale_ease`, and leaving from active_scale back to rest with
+        // `scale_exit_ease` over the same `scale_secs` (karaoke.rs:1834-1849).
+        const Bezier scale_ease = s.scale_ease ? Bezier{(*s.scale_ease)[0], (*s.scale_ease)[1],
+                                                       (*s.scale_ease)[2], (*s.scale_ease)[3]}
+                                               : EASE;
+        const Bezier scale_exit_ease =
+            s.scale_exit_ease ? Bezier{(*s.scale_exit_ease)[0], (*s.scale_exit_ease)[1],
+                                       (*s.scale_exit_ease)[2], (*s.scale_exit_ease)[3]}
+                              : scale_ease;
+        float line_scale = s.rest_scale;
+        if (st.selected && t >= b.start) {
+            const float k = scale_ease.at(static_cast<float>((t - b.start) / std::max(0.001, static_cast<double>(s.scale_secs))));
+            line_scale = lerp(s.rest_scale, s.active_scale, k);
+            if (t < b.start + static_cast<double>(s.scale_secs)) out.animating = true;
+        } else if (st.exit) {
+            const float k = scale_exit_ease.at(static_cast<float>((f.now - *st.exit) / std::max(0.001, static_cast<double>(s.scale_secs))));
+            line_scale = lerp(s.active_scale, s.rest_scale, k);
+            if (f.now < *st.exit + static_cast<double>(s.scale_secs)) out.animating = true;
+        }
         const ImVec2 line_c(rect.GetCenter().x, y + b.height * 0.5f);
 
         // The lit layer's own opacity: full while sung, then eased back to the theme's

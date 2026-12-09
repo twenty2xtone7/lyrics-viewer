@@ -318,3 +318,45 @@ TEST_CASE("the dim and lit copies sit on top of each other, even while fading") 
     // Same left edge for both layers: no offset ghost.
     CHECK(std::fabs(lit_min - dim_min) < 1.0f);
 }
+
+TEST_CASE("a line shrinks back with scale_exit_ease, not at once") {
+    // The original eases active_scale -> rest_scale over scale_secs (166 ms) from the
+    // frame the line leaves (karaoke.rs:1839-1840).
+    Harness h;
+    h.lyrics = ladder();
+    for (int i = 0; i < 90; ++i) h.step(0.5);
+
+    auto width_of_line0 = [&]() {
+        const float y0 = h.view.line_y(0);
+        float lo = 1e9f, hi = -1e9f;
+        ImGui::NewFrame();
+        h.view.show(ImGui::GetBackgroundDrawList(), h.rect, h.frame(2.10));
+        ImDrawList* dl = ImGui::GetBackgroundDrawList();
+        for (int i = 0; i < dl->VtxBuffer.Size; ++i) {
+            const ImDrawVert& v = dl->VtxBuffer[i];
+            if (v.pos.y >= y0 - 6.0f && v.pos.y <= y0 + 96.0f) {
+                lo = std::min(lo, v.pos.x);
+                hi = std::max(hi, v.pos.x);
+            }
+        }
+        ImGui::EndFrame();
+        return hi - lo;
+    };
+
+    // Frame 0 of the exit: still at full size (the shrink starts here, not before).
+    h.step(2.10);
+    const float w0 = width_of_line0();
+    CHECK(w0 > 1.0f);
+
+    // A few frames later it is visibly narrower, but not yet at rest.
+    for (int i = 0; i < 4; ++i) h.step(2.10);
+    const float w4 = width_of_line0();
+    CHECK(w4 < w0 - 0.5f);
+
+    // After scale_secs (166 ms ~ 10 frames) it has settled at rest_scale (0.95).
+    for (int i = 0; i < 12; ++i) h.step(2.10);
+    const float w_settled = width_of_line0();
+    CHECK(w_settled < w0);
+    CHECK(w_settled > w0 * 0.90f);   // 5 % smaller, not collapsed
+    CHECK(std::fabs(w4 - w_settled) > 0.2f);   // it kept moving between frames 4 and 16
+}
