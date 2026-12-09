@@ -11,7 +11,8 @@ add_executable(lv_tests
   test_instrumentals.cpp
   test_text_out.cpp
   test_lrc.cpp
-  test_ttml.cpp)
+  test_ttml.cpp
+  test_style.cpp)
 target_link_libraries(lv_tests PRIVATE lvlib doctest::doctest)
 target_compile_definitions(lv_tests PRIVATE LV_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_test(NAME lv_tests COMMAND lv_tests)

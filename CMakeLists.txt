@@ -41,7 +41,8 @@ add_library(lvlib STATIC
   src/lyrics/lrc_syntax.cpp
   src/lyrics/credits.cpp
   src/lyrics/parse_lrc.cpp
-  src/lyrics/parse_ttml.cpp)
+  src/lyrics/parse_ttml.cpp
+  src/style/preset.cpp)
 target_include_directories(lvlib PUBLIC include)
 # Vendored single header (see third_party/README), so configure needs no clone.
 add_library(nlohmann_json INTERFACE)
