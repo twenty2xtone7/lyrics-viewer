@@ -439,3 +439,66 @@ TEST_CASE("words keep their spaces") {
     CHECK(gap2 > 3.0f);
     CHECK(gap2 < 40.0f);
 }
+
+TEST_CASE("fixture words, as the view lays them out") {
+    std::ifstream f;
+    for (const char* p : {"assets/testdata/unison-hey-boyyy.json", "../assets/testdata/unison-hey-boyyy.json",
+                          "../../assets/testdata/unison-hey-boyyy.json"}) {
+        f.open(p);
+        if (f.good()) break;
+        f.close();
+    }
+    REQUIRE(f.good());
+    auto j = nlohmann::json::parse(f);
+    auto t = parse_ttml(j["data"]["lyrics"], 0);
+
+    Harness h;
+    h.lyrics.lines = t.lines;
+    h.lyrics.sync = Sync::Word;
+    h.step(18.0);
+
+    for (size_t bi = 0; bi < h.view.blocks().size(); ++bi) {
+        if (h.view.blocks()[bi].start < 17.0 || h.view.blocks()[bi].start > 20.0) continue;
+        const Block& b = h.view.blocks()[bi];
+        std::printf("block %zu start=%.2f words=%zu:", bi, b.start, b.words.size());
+        for (size_t i = 0; i < b.words.size() && i < 8; ++i) {
+            std::printf(" [%s|sp=%d|x=%.0f]", b.words[i].text.c_str(), b.words[i].space_before ? 1 : 0, b.words[i].x);
+        }
+        std::printf("\n");
+    }
+    // Drawn extent of a word vs its advance: if the bitmap runs past `w`, words collide.
+    {
+        ImGui::NewFrame();
+        h.view.show(ImGui::GetBackgroundDrawList(), h.rect, h.frame(18.0));
+        ImDrawList* dl = ImGui::GetBackgroundDrawList();
+        const Block& b = h.view.blocks()[6];
+        for (size_t i = 0; i < 3; ++i) {
+            const Word& w = b.words[i];
+            const float y0 = h.view.line_y(6);
+            float lo = 1e9f, hi = -1e9f;
+            for (int v = 0; v < dl->VtxBuffer.Size; ++v) {
+                const ImDrawVert& vv = dl->VtxBuffer[v];
+                if (vv.pos.y >= y0 + w.y - 2 && vv.pos.y <= y0 + w.y + w.h + 2 &&
+                    vv.pos.x >= h.rect.Min.x + w.x - 2 && vv.pos.x <= h.rect.Min.x + w.x + w.w + 40) {
+                    lo = std::min(lo, vv.pos.x);
+                    hi = std::max(hi, vv.pos.x);
+                }
+            }
+            std::printf("word[%zu] x=%.1f w=%.1f drawn=%.1f..%.1f\n", i, w.x, w.w, lo - h.rect.Min.x, hi - h.rect.Min.x);
+        }
+        ImGui::EndFrame();
+    }
+    // Every gap in the row is a space (the placement pen missing `sp` merged all but the
+    // first one).
+    const Block& b6 = h.view.blocks()[6];
+    int gaps_checked = 0;
+    for (size_t i = 1; i < b6.words.size(); ++i) {
+        if (!b6.words[i].space_before) continue;
+        if (std::fabs(b6.words[i].y - b6.words[i - 1].y) > 1.0f) continue;   // new row
+        const float g = b6.words[i].x - (b6.words[i - 1].x + b6.words[i - 1].w);
+        CHECK(g > 3.0f);
+        CHECK(g < 40.0f);
+        ++gaps_checked;
+    }
+    CHECK(gaps_checked >= 3);
+}

@@ -349,7 +349,7 @@ void View::relayout(const Frame& f, float width) {
                 const float x = (content_w - row_widths[row]) * 0.5f + pen + sp;
                 words[i].x = x;
                 words[i].y = row_y + (line_h - words[i].h) * 0.5f;
-                pen += words[i].w + gap;
+                pen += words[i].w + sp + gap;
             }
             b.words = std::move(words);
         }

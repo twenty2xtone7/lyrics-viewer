@@ -48,3 +48,31 @@ TEST_CASE("the real unison fixture parses as syllable timed") {
     CHECK(t.lines[0].parts[0].start == 1640);
     CHECK(t.lines[0].text == "Hey, boy");
 }
+
+TEST_CASE("the real fixture keeps the spaces between spans") {
+    // "I don't know him well" is <span>I</span> <span>don't</span> ... — the space is a
+    // text node, so it must survive as a part of its own.
+    std::ifstream f;
+    for (const char* p : {"assets/testdata/unison-hey-boyyy.json", "../assets/testdata/unison-hey-boyyy.json",
+                          "../../assets/testdata/unison-hey-boyyy.json", "lyrics-viewer-cpp/assets/testdata/unison-hey-boyyy.json"}) {
+        f.open(p);
+        if (f.good()) break;
+        f.close();
+    }
+    REQUIRE(f.good());
+    auto j = nlohmann::json::parse(f);
+    const std::string xml = j["data"]["lyrics"];
+    auto t = parse_ttml(xml, 0);
+    REQUIRE(!t.lines.empty());
+
+    int space_parts = 0, lines_with_spaces = 0;
+    for (const Line& l : t.lines) {
+        int n = 0;
+        for (const Part& p : l.parts) {
+            if (p.text.find_first_not_of(" \t\r\n") == std::string::npos && !p.text.empty()) { ++n; ++space_parts; }
+        }
+        if (n > 0) ++lines_with_spaces;
+    }
+    CHECK(space_parts > 20);
+    CHECK(lines_with_spaces > 5);
+}
