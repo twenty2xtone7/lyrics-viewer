@@ -449,12 +449,17 @@ Out View::show(ImDrawList* dl, Rect rect, const Frame& f) {
     if (!scroll_set_) {
         scroll_top_ = top;
         scroll_set_ = true;
-    } else if (new_lyric && std::fabs(top - scroll_top_) > 2.0f) {
-        // Jump to the new place; every line eases from where it was (karaoke.rs:1593-1596).
-        scrolls_.push_back(ScrollAnim{f.now, top - scroll_top_, static_cast<size_t>(last)});
-        scroll_top_ = top;
+        last_scroll_ = active;
+    } else if (new_lyric) {
+        // Jump to the new place; every line eases from where it was (karaoke.rs:1593-1597).
+        // `last_scroll` is recorded here and nowhere else: a line that entered the active
+        // window early must still count as new when it starts, or nothing ever scrolls.
+        if (std::fabs(top - scroll_top_) > 2.0f) {
+            scrolls_.push_back(ScrollAnim{f.now, top - scroll_top_, static_cast<size_t>(last)});
+            scroll_top_ = top;
+        }
+        last_scroll_ = active;
     }
-    last_scroll_ = active;
 
     // Scroll animations: per line, eased from where it was (karaoke.rs:1639-1645).
     scrolls_.erase(std::remove_if(scrolls_.begin(), scrolls_.end(),
@@ -523,6 +528,11 @@ Out View::show(ImDrawList* dl, Rect rect, const Frame& f) {
 
         last_y_[i] = y;
         last_lit_[i] = lit_line;
+        // A click on a line jumps to it (karaoke.rs's per-line interact -> `seek`).
+        if (f.click && !out.seek && !b.instrumental && f.click->x >= rect.Min.x && f.click->x <= rect.Max.x &&
+            f.click->y >= y && f.click->y <= y + b.height) {
+            out.seek = b.start;
+        }
 
         if (b.instrumental) {
             // The break: Better Lyrics' note, filling with the break's progress.

@@ -65,6 +65,8 @@ struct Frame {
     // Sweep in letter-index space (the extension's "letter wave") instead of across the
     // whole word. Off here: the viewer lights one word at a time.
     bool letter_wave = false;
+    // Where the pointer clicked this frame, if it did: a line under it is seeked to.
+    std::optional<ImVec2> click;
 };
 
 // What the viewer reports back (karaoke.rs `Out`, :1302-1312).

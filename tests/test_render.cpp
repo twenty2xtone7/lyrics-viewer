@@ -254,8 +254,10 @@ TEST_CASE("a line change scrolls smoothly instead of jumping") {
     CHECK(std::fabs(ys[5] - settled) > 1.0f);
     // Timing: scroll_duration(rel = 0, below) = 750 + ln(2)*80 + 20 = 825 ms, and
     // scroll_secs (0.75) - 0.75 cancels, so the move is over by frame 52 (0.83 s).
-    CHECK(std::fabs(ys[51] - settled) < 1.0f);
-    CHECK(std::fabs(ys[20] - settled) > 1.0f);   // and not before
+    // (Compared with a later frame, not the last one: a further hand-over inside the run
+    // can start a second, ~2 px animation.)
+    CHECK(std::fabs(ys[51] - ys[70]) < 1.0f);
+    CHECK(std::fabs(ys[20] - ys[70]) > 1.0f);   // and not before
     CHECK(h.view.scroll_anim_count() >= 1);
 }
 
@@ -359,4 +361,39 @@ TEST_CASE("a line shrinks back with scale_exit_ease, not at once") {
     CHECK(w_settled < w0);
     CHECK(w_settled > w0 * 0.90f);   // 5 % smaller, not collapsed
     CHECK(std::fabs(w4 - w_settled) > 0.2f);   // it kept moving between frames 4 and 16
+}
+
+TEST_CASE("the view follows the song: scroll_top moves on each new line") {
+    // Regression: `last_scroll` used to be recorded every frame, so a line that entered the
+    // active window early was never "new" when it started, and nothing ever scrolled.
+    Harness h;
+    h.lyrics = ladder();
+    for (int i = 0; i < 90; ++i) h.step(0.5);
+    const float top_before = h.view.scroll_top();
+
+    for (int i = 0; i < 120; ++i) h.step(2.10 + i * 0.016);
+    const float top_after = h.view.scroll_top();
+
+    CHECK(std::fabs(top_after - top_before) > 5.0f);
+    // And it keeps following: another line further in moves it again.
+    for (int i = 0; i < 150; ++i) h.step(6.10 + i * 0.016);
+    CHECK(std::fabs(h.view.scroll_top() - top_after) > 5.0f);
+}
+
+TEST_CASE("clicking a line seeks to its start") {
+    Harness h;
+    h.lyrics = ladder();
+    for (int i = 0; i < 90; ++i) h.step(0.5);
+
+    // The second line's box, as drawn last frame.
+    const float y1 = h.view.line_y(1);
+    Frame f = h.frame(0.5);
+    f.click = ImVec2(h.rect.GetCenter().x, y1 + 20.0f);
+
+    ImGui::NewFrame();
+    Out o = h.view.show(ImGui::GetBackgroundDrawList(), h.rect, f);
+    ImGui::EndFrame();
+
+    REQUIRE(o.seek.has_value());
+    CHECK(*o.seek == doctest::Approx(h.view.blocks()[1].start));
 }

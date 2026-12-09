@@ -219,6 +219,9 @@ int main(int, char**) {
         dl->AddRectFilled(rect.Min, rect.Max, IM_COL32(12, 10, 14, 255));
         dl->PopClipRect();
 
+        if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            f.click = ImGui::GetIO().MousePos;
+        }
         Out out = app.view.show(dl, rect, f);
         if (out.seek) app.progress = *out.seek;
         ImGui::End();
