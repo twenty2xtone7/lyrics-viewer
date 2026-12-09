@@ -1,0 +1,43 @@
+[package]
+name = "lyrics-viewer"
+version = "0.1.0"
+edition = "2024"
+description = "Extracted lyrics engine and Better Lyrics karaoke viewer"
+
+[dependencies]
+egui = { version = "0.37.0", features = ["monochrome_emoji_fonts"] }
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+unicode-bidi = "0.3"
+unicode-normalization = "0.1.26"
+roxmltree = "0.21.1"
+skrifa = "0.44.0"
+sys-locale = "0.3.2"
+log = "0.4"
+base64 = "0.22"
+memmap2 = "0.9"
+anyhow = "1.0"
+# The lyrics client (src/lyrics.rs) is the original's transport layer, kept verbatim.
+reqwest = { version = "0.12", default-features = false, features = ["default-tls", "gzip", "json"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+# The lyrics cache's one-gzip-file-per-song entries (src/lyrics_cache.rs).
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# theme.rs reads the system accent from the desktop portal.
+dbus = "0.9"
+
+[[bin]]
+name = "lyrics-viewer"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+# A binary worth copying around.
+strip = true
+
+[dev-dependencies]
+# The renderer's own tests lay text out with the system's fonts and write goldens.
+egui_system_font_provider = "0.37.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
