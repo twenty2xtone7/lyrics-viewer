@@ -570,3 +570,26 @@ TEST_CASE("a word that has not been sung yet still shows its resting text") {
     CHECK(in_first > 0);
     CHECK(in_second > 0);   // not yet sung, still visible
 }
+
+TEST_CASE("lines that are not being sung are still drawn") {
+    // Every block paints its resting copy; only the lit overlay waits for the sweep.
+    Harness h;
+    h.lyrics = ladder();
+    h.step(2.10);
+    const float y1 = h.view.line_y(1);   // the active line
+    const float y3 = h.view.line_y(3);   // a plain upcoming one
+
+    ImGui::NewFrame();
+    Out o = h.view.show(ImGui::GetBackgroundDrawList(), h.rect, h.frame(2.10));
+    (void)o;
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    int near_active = 0, near_idle = 0;
+    for (int i = 0; i < dl->VtxBuffer.Size; ++i) {
+        const ImDrawVert& v = dl->VtxBuffer[i];
+        if (v.pos.y >= y1 - 6 && v.pos.y <= y1 + 96) ++near_active;
+        if (v.pos.y >= y3 - 6 && v.pos.y <= y3 + 96) ++near_idle;
+    }
+    ImGui::EndFrame();
+    CHECK(near_active > 0);
+    CHECK(near_idle > 0);
+}

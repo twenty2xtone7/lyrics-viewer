@@ -657,6 +657,10 @@ Out View::show(ImDrawList* dl, Rect rect, const Frame& f) {
 
         for (const Word& w : b.words) {
             const ImVec2 at(rect.Min.x + w.x, y + w.y);
+            // Every word has its resting copy, sung or not (karaoke.rs paints the dim layer
+            // for the whole line and only overlays the lit copy as the sweep reaches it).
+            paint_galley_scaled(dl, w.galley, at,
+                                with_alpha(paint(s.sung_color, accent), s.dim_alpha).to_u32(), line_scale, line_c);
 
             // What the lit copy shows this frame.
             float word_lit = 0.0f;
@@ -699,15 +703,10 @@ Out View::show(ImDrawList* dl, Rect rect, const Frame& f) {
             } else {
                 continue;
             }
-            // The glow and the dim base are drawn whatever the lit layer is doing: a word
-            // not yet swept still has its resting text (only the lit copy waits).
+            // The glow sits under the word's own copy.
             if (word_lit > 0.001f && look_glow > 0.5f) {
                 paint_glow(dl, w.galley, at, paint(s.glow_color, accent).to_u32(), look_glow,
                            glow_alpha_use * word_lit, line_scale, line_c);
-            }
-            {
-                const Color32 dim = with_alpha(paint(s.sung_color, accent), s.dim_alpha);
-                paint_galley_scaled(dl, w.galley, at, dim.to_u32(), line_scale, line_c);
             }
             if (word_lit <= 0.001f) continue;
 
