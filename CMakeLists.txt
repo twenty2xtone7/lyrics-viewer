@@ -31,18 +31,22 @@ add_library(imgui_lib STATIC
 target_include_directories(imgui_lib PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 target_link_libraries(imgui_lib PUBLIC PkgConfig::SDL2 PkgConfig::GL)
 
+add_library(pugixml STATIC third_party/pugixml/pugixml.cpp)
+target_include_directories(pugixml PUBLIC third_party/pugixml)
+
 add_library(lvlib STATIC
   src/lyrics/derive_sync.cpp
   src/lyrics/instrumentals.cpp
   src/lyrics/text_out.cpp
   src/lyrics/lrc_syntax.cpp
   src/lyrics/credits.cpp
-  src/lyrics/parse_lrc.cpp)
+  src/lyrics/parse_lrc.cpp
+  src/lyrics/parse_ttml.cpp)
 target_include_directories(lvlib PUBLIC include)
 # Vendored single header (see third_party/README), so configure needs no clone.
 add_library(nlohmann_json INTERFACE)
 target_include_directories(nlohmann_json INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
-target_link_libraries(lvlib PUBLIC nlohmann_json)
+target_link_libraries(lvlib PUBLIC nlohmann_json pugixml)
 
 add_executable(lyrics-viewer src/app/main.cpp)
 target_link_libraries(lyrics-viewer PRIVATE lvlib imgui_lib)
