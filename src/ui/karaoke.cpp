@@ -308,6 +308,9 @@ void View::relayout(const Frame& f, float width) {
     const float line_h = size * s.line_height;
     rem_ = rem;
 
+    // The lyrics block starts at the inline padding and runs left to right; the original
+    // never centres a row (karaoke.rs:401, `text-align: left`).
+    const float pad_l = s.padding_inline[0] * (rem / 10.0f);
     float content_w = std::max(40.0f, width - (s.padding_inline[0] + s.padding_inline[1]) * (rem / 10.0f));
 
     float top = 0.0f;
@@ -425,7 +428,7 @@ void View::relayout(const Frame& f, float width) {
                 }
                 const bool first_of_row = (row_start[row] == i);
                 const float sp = (first_of_row || !words[i].space_before) ? 0.0f : space_w;
-                const float x = (content_w - row_widths[row]) * 0.5f + pen + sp;
+                const float x = pad_l + pen + sp;
                 words[i].x = x;
                 words[i].y = row_y + (line_h - words[i].h) * 0.5f;
                 pen += words[i].w + sp + gap;

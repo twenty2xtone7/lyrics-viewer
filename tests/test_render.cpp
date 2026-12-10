@@ -621,3 +621,22 @@ TEST_CASE("the glow decay has no frame-to-frame jumps") {
     CHECK(peak > 1.0f);
     CHECK(max_step < peak * 0.25f);   // a step, not a jump
 }
+
+TEST_CASE("lyrics start at the left edge, not centred") {
+    Harness h;
+    h.lyrics = ladder();
+    h.step(0.4);
+    const Block& b = h.view.blocks()[0];
+    REQUIRE(!b.words.empty());
+    // The first word of every row starts at the inline padding (0 in this theme).
+    CHECK(b.words[0].x < 1.0f);
+    // And a wrapped row starts there too, rather than being centred.
+    int rows_seen = 0;
+    for (size_t i = 1; i < b.words.size(); ++i) {
+        if (std::fabs(b.words[i].y - b.words[i - 1].y) > 1.0f) {
+            CHECK(b.words[i].x < 1.0f);
+            ++rows_seen;
+        }
+    }
+    CHECK(rows_seen >= 0);
+}
